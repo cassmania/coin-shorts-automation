@@ -129,6 +129,30 @@ def atr(high, low, close, n=14):
     return rma(tr, n)
 
 
+def adx(high, low, close, n=14):
+    """ADX·+DI·-DI (와일더 방식, 트레이딩뷰 ta.dmi 와 같은 정의).
+
+    돌려주는 값: (adx, plus_di, minus_di) 배열 3개.
+    """
+    h, l, c = _arr(high), _arr(low), _arr(close)
+    up = np.diff(h, prepend=NAN)
+    dn = -np.diff(l, prepend=NAN)
+    plus_dm = np.where((up > dn) & (up > 0), up, 0.0)
+    minus_dm = np.where((dn > up) & (dn > 0), dn, 0.0)
+    plus_dm[0] = NAN
+    minus_dm[0] = NAN
+    pc = np.roll(c, 1)
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    tr[0] = NAN
+    str_ = rma(tr, n)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        plus_di = 100 * rma(plus_dm, n) / str_
+        minus_di = 100 * rma(minus_dm, n) / str_
+        dx = 100 * np.abs(plus_di - minus_di) / (plus_di + minus_di)
+    dx = np.where((plus_di + minus_di) == 0, 0.0, dx)
+    return rma(dx, n), plus_di, minus_di
+
+
 def supertrend(high, low, close, n=10, mult=3.0):
     """트레이딩뷰 ta.supertrend 와 같은 방식. dir: 1=상승, -1=하락."""
     h, l, c = _arr(high), _arr(low), _arr(close)

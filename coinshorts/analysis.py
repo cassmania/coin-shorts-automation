@@ -70,6 +70,8 @@ def analyze_tf(cd: dict, tf: str) -> dict:
     bu, bm, bl = ind.bollinger(c, 20, 2)
     st, sdir = ind.supertrend(h, l, c, 10, 3)
     at = ind.atr(h, l, c, 14)
+    ema = {n: _last(ind.ema(c, n)) for n in (20, 50, 200)}
+    adx_arr, plus_di, minus_di = ind.adx(h, l, c, 14)
     anchor = 86_400_000 if TF_MS[tf] < 86_400_000 else 2_592_000_000
     vw = ind.vwap(h, l, c, v, t, anchor)
     vol20 = ind.sma(v, 20)
@@ -120,12 +122,39 @@ def analyze_tf(cd: dict, tf: str) -> dict:
         "pctb": (price - _last(bl)) / (_last(bu) - _last(bl)) if _last(bu) > _last(bl) else 0.5,
         "squeeze": squeeze,
         "vwap": _last(vw), "atr": _last(at),
+        "ema": ema, "adx": _last(adx_arr),
+        "plus_di": _last(plus_di), "minus_di": _last(minus_di),
         "vol_ratio": float(v[-2] / vol20[-2]) if len(v) > 21 and vol20[-2] else 1.0,  # 마지막 닫힌 봉 기준
         "div": _divergence(c, h, l, r),
     }
     x["rsi_state"] = "과매수" if x["rsi"] >= 70 else "과매도" if x["rsi"] <= 30 else "중립"
     x["cci_state"] = "과매수" if x["cci"] >= 100 else "과매도" if x["cci"] <= -100 else "중립"
     x["stoch_state"] = "과매수" if x["stoch_k"] >= 80 else "과매도" if x["stoch_k"] <= 20 else "중립"
+
+    # 추세 합의(진입 규칙): 5개가 같은 방향이고 ADX 20 이상일 때만 신호.
+    # EMA200 등 데이터가 모자란 조건은 None 으로 두고 신호를 내지 않는다.
+    def _cmp(a, b):
+        return None if math.isnan(a) or math.isnan(b) else bool(a > b)
+
+    bull = [_cmp(price, ema[50]), _cmp(ema[20], ema[50]),
+            x["st_dir"] == 1, _cmp(x["macd_hist"], 0.0), _cmp(price, ema[200])]
+    bear = [_cmp(ema[50], price), _cmp(ema[50], ema[20]),
+            x["st_dir"] == -1, _cmp(0.0, x["macd_hist"]), _cmp(ema[200], price)]
+    adx_ok = None if math.isnan(x["adx"]) else bool(x["adx"] >= 20)
+    if all(v is True for v in bull) and adx_ok:
+        consensus = "long"
+    elif all(v is True for v in bear) and adx_ok:
+        consensus = "short"
+    else:
+        consensus = None
+    x["consensus"] = {
+        "signal": consensus,  # "long" | "short" | None
+        "label": {"long": "추세 합의 상승", "short": "추세 합의 하락"}.get(consensus, "합의 없음"),
+        "bull": sum(v is True for v in bull), "bear": sum(v is True for v in bear),
+        "adx_ok": adx_ok,
+        "checks": {"ema50": bull[0], "ema20_50": bull[1], "supertrend": bull[2],
+                   "macd_hist": bull[3], "ema200": bull[4]},
+    }
 
     s = 0
     s += 10 if price > mal[20] else -10

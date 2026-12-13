@@ -165,6 +165,11 @@ class Writer:
             s.append(f"4시간봉 슈퍼트렌드는 {P(t4['st_level'])} 위에서 아직 하락 신호입니다.")
         else:
             s.append(f"4시간봉 슈퍼트렌드는 {P(t4['st_level'])} 아래에서 상승 신호를 지키고 있습니다.")
+        cons = t4.get("consensus") or {}
+        if cons.get("signal") == "long":
+            s.append(f"4시간봉은 EMA와 슈퍼트렌드, MACD가 모두 위를 가리키고 ADX도 {round(t4['adx'])}라 추세 합의가 상승으로 모였습니다.")
+        elif cons.get("signal") == "short":
+            s.append(f"4시간봉은 EMA와 슈퍼트렌드, MACD가 모두 아래를 가리키고 ADX도 {round(t4['adx'])}라 추세 합의가 하락으로 모였습니다.")
         return s
 
     def osc(self):
@@ -392,6 +397,8 @@ def _facts(a: dict) -> dict:
             "MACD 히스토그램": ("양수" if x["macd_hist"] > 0 else "음수") + (", 커지는 중" if x["hist_rising"] else ", 줄어드는 중"),
             "RSI 다이버전스": {"bull": "상승 다이버전스", "bear": "하락 다이버전스"}.get(x["div"], "없음"),
             "볼린저 수축": x["squeeze"],
+            "ADX": round(x["adx"]) if x.get("adx") == x.get("adx") else None,
+            "추세 합의": (x.get("consensus") or {}).get("label", "합의 없음"),
         }
     if a.get("futures"):
         ff = a["futures"]
