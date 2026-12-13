@@ -1,0 +1,23 @@
+# 실행 중 생기는 개인 자료 (키·토큰·설정·기록)
+data/
+settings.json
+*client_secret*.json
+*token*.json
+.env
+*.key
+
+# 만든 영상
+영상/
+*.mp4
+*.mp3
+*.wav
+
+# 빌드 결과물 (exe·압축 파일은 깃허브 릴리스에 올림)
+dist/
+build/work/
+*.exe
+*.zip
+*.spec
+.venv/
+__pycache__/
+*.pyc
