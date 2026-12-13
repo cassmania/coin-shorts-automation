@@ -25,6 +25,53 @@ python -m venv .venv
 .venv\Scripts\python main.py --symbol BTC    # 영상만 만들기
 ```
 
+## 자동화 도구(AI 에이전트)용 안내
+
+창 없이 명령으로 끝까지 돌릴 수 있습니다. 한 번에 한 코인씩, 또는 쉼표로 여러 코인.
+
+```
+# 소스로
+python main.py --symbol BTC                 # 영상만 만들기 (올리지 않음)
+python main.py --symbol BTC,ETH --upload    # 만든 뒤 "올릴까요? (y/n)" 를 묻고 올리기
+python main.py --symbol BTC --upload --yes  # 확인 질문 없이 바로 올리기 (무인 실행용)
+
+# exe 로 (창 모드 exe 라 출력은 data\실행기록.txt 에 남음)
+CoinShorts.exe --symbol BTC --upload --yes
+```
+
+- 끝나면 `영상\<코인>_<날짜시간>\` 폴더에 `<코인>_shorts_<날짜시간>.mp4`, `thumbnail.jpg`, `대본.txt`, `info.json` 이 생깁니다.
+  `info.json` 에 제목·설명·해시태그·분석 값과 올리기 결과(플랫폼별 주소 또는 오류)가 기록됩니다.
+- 올리기는 `data\settings.json` 에서 켠 곳에만 합니다. 켜진 곳이 없으면 영상만 만듭니다.
+- 걸리는 시간: 코인 하나에 1~3분. 인터넷 필요(시세·음성).
+
+### 설정 파일 `data\settings.json` (값은 저장소에 없음, 각자 PC 에만)
+
+| 키 | 뜻 |
+|---|---|
+| `yt_on`, `yt_privacy` | 유튜브 올리기 켜기, 공개 범위(`private` / `unlisted` / `public`) |
+| `ig_on`, `ig_user_id`, `ig_token`, `ig_api_version` | 인스타그램 릴스 올리기 (Graph API) |
+| `x_on`, `x_api_key`, `x_api_secret`, `x_access_token`, `x_access_secret` | X 올리기 (API v2) |
+| `upload_mode` | `confirm`(창에서 확인 후) / `auto`(만들자마자) — 명령 모드에서는 `--upload --yes` 가 우선 |
+| `ai_provider`, `claude_key`, `gemini_key` | (선택) AI 로 대본 다듬기 |
+| `tts_engine`, `voice`, `rate` | 음성 엔진(`edge` / `sapi`), 목소리, 빠르기 |
+| `symbols`, `schedule_on`, `schedule_times` | 창을 켜 둔 동안 정해진 시각에 자동으로 만들기 |
+| `make_shortcuts` | 실행할 때 바탕화면·시작 메뉴 바로가기 맞추기 (기본 `true`) |
+
+- 유튜브는 `data\youtube_client_secret.json` 이 필요하고, **처음 한 번은 브라우저에서 계정 허용**을 눌러야 `data\youtube_token.json` 이 생깁니다. 그 뒤로는 무인 실행이 됩니다.
+- 키 받는 법: `설명서` 폴더.
+
+### 환경 변수
+
+| 이름 | 뜻 |
+|---|---|
+| `COINSHORTS_DATA` | `data` 폴더 위치 바꾸기 (설정·키·토큰·기록) |
+| `COINSHORTS_TEST_TTS=silent` | 시험용: 소리 없는 음성으로 빠르게 영상만 확인 |
+
+### 주의
+
+- 같은 영상을 너무 자주 올리면 플랫폼에서 반복 콘텐츠로 볼 수 있습니다. 하루 1~2번을 권합니다.
+- 영상 속 "투자 권유 아님" 문구는 지우지 마세요. AI 음성 사용 표시는 각 플랫폼 정책을 따르세요.
+
 ## exe 다시 만들기
 
 - 윈도우 PC: `build\build_exe.bat`
