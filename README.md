@@ -13,7 +13,7 @@
 
 ## 바로 쓰기
 
-[Releases](../../releases) 에서 `코인쇼츠자동화_exe.zip` 을 받아 압축을 풀고 `CoinShorts.exe` 를 더블클릭하세요.
+[Releases](../../releases/latest) 에서 `CoinShorts-windows.zip` 을 받아 압축을 풀고 `CoinShorts.exe` 를 더블클릭하세요.
 자세한 사용법은 [사용법.md](사용법.md), 업로드 키 받는 법은 [설명서](설명서) 폴더에 있습니다.
 
 ## 소스로 실행하기
