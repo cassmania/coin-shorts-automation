@@ -8,15 +8,20 @@ import sys
 import time
 import traceback
 
+try:  # 나미 음성 엔진(onnxruntime)은 PyQt5 보다 먼저 불러야 한다.
+    # Qt 가 가져온 옛 VC 런타임 DLL 이 먼저 올라가면 onnxruntime 을 불러올 때 프로그램이 죽는다(access violation).
+    import onnxruntime  # noqa: F401
+except Exception:  # noqa: BLE001
+    pass
 from PyQt5.QtCore import QObject, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QFont, QPixmap
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-                             QSplitter, QTabWidget, QVBoxLayout, QWidget)
+                             QSlider, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from . import connect, pipeline, tts, uploaders
-from .config import DATA_DIR, load_settings, save_settings
+from .config import DATA_DIR, DEFAULTS, load_settings, save_settings
 
 QSS = """
 * { font-family: 'Pretendard', 'Malgun Gothic'; font-size: 14px; color: #f5f5f7; }
@@ -282,43 +287,59 @@ class Main(QMainWindow):
         g1 = QGroupBox("음성")
         f1 = QFormLayout(g1)
         self.eng = QComboBox()
-        self.eng.addItem("무료 신경망 음성 (edge, 인터넷 필요·추천)", "edge")
-        self.eng.addItem("윈도우 기본 음성 (인터넷 없이)", "sapi")
+        for k, t in tts.ENGINES.items():
+            self.eng.addItem(t, k)
         self.eng.setCurrentIndex(max(0, self.eng.findData(self.s.get("tts_engine"))))
         self.voice = QComboBox()
         for k, v in tts.VOICES.items():
             self.voice.addItem(k, v)
         self.voice.setCurrentIndex(max(0, self.voice.findData(self.s.get("voice"))))
-        self.rate = QComboBox()
-        for r in ("-10%", "+0%", "+8%", "+15%", "+25%"):
-            self.rate.addItem(r, r)
-        self.rate.setCurrentIndex(max(0, self.rate.findData(self.s.get("rate"))))
+        self.voice.setEnabled(self.eng.currentData() == "edge")
+        self.eng.currentIndexChanged.connect(lambda: self.voice.setEnabled(self.eng.currentData() == "edge"))
         f1.addRow("엔진", self.eng)
-        f1.addRow("목소리", self.voice)
-        f1.addRow("말 빠르기", self.rate)
-        lay.addWidget(g1)
-
-        g2 = QGroupBox("대본 (선택: AI 로 더 자연스럽게)")
-        f2 = QFormLayout(g2)
-        self.ai = QComboBox()
-        for t, v in (("쓰지 않음 (규칙 기반, 무료)", "none"), ("Claude", "claude"), ("Gemini", "gemini")):
-            self.ai.addItem(t, v)
-        self.ai.setCurrentIndex(max(0, self.ai.findData(self.s.get("ai_provider"))))
-        self.ckey = QLineEdit(self.s.get("claude_key", ""))
-        self.ckey.setEchoMode(QLineEdit.Password)
-        self.cmodel = QLineEdit(self.s.get("claude_model", ""))
-        self.gkey = QLineEdit(self.s.get("gemini_key", ""))
-        self.gkey.setEchoMode(QLineEdit.Password)
-        self.gmodel = QLineEdit(self.s.get("gemini_model", ""))
-        f2.addRow("사용", self.ai)
-        f2.addRow("Claude API 키", self.ckey)
-        f2.addRow("Claude 모델", self.cmodel)
-        f2.addRow("Gemini API 키", self.gkey)
-        f2.addRow("Gemini 모델", self.gmodel)
-        m = QLabel("AI 가 분석에 없는 숫자를 쓰면 자동으로 버리고 규칙 기반 대본을 씁니다.")
+        f1.addRow("목소리 (edge)", self.voice)
+        # 슬라이더: (설정 키, 이름, 최소, 최대, 정수→값, 값→정수, 보이는 글)
+        self.sliders = {}
+        specs = [("rate", "빠르기", -30, 30, lambda i: f"{i:+d}%", lambda v: tts.rate_pct(v), lambda i: f"{i:+d}%"),
+                 ("pitch_st", "높낮이", -60, 60, lambda i: i / 10, lambda v: round(float(v) * 10),
+                  lambda i: f"{i / 10:+.1f} 반음"),
+                 ("volume_pct", "볼륨", 50, 150, lambda i: i, lambda v: int(v), lambda i: f"{i}%"),
+                 ("pause_sec", "문장 사이 쉼", 10, 100, lambda i: i / 100, lambda v: round(float(v) * 100),
+                  lambda i: f"{i / 100:.2f}초")]
+        for key, name, lo, hi, to_v, from_v, show in specs:
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setValue(from_v(self.s.get(key, DEFAULTS[key])))
+            lab = QLabel(show(sl.value()))
+            lab.setMinimumWidth(90)
+            sl.valueChanged.connect(lambda i, lab=lab, show=show: lab.setText(show(i)))
+            row = QHBoxLayout()
+            row.addWidget(sl, 1)
+            row.addWidget(lab)
+            f1.addRow(name, row)
+            self.sliders[key] = (sl, to_v)
+        bt = QHBoxLayout()
+        self.btn_try = QPushButton("시험 듣기")
+        self.btn_try.clicked.connect(self.try_voice)
+        brs = QPushButton("기본값으로")
+        brs.clicked.connect(lambda: [sl.setValue(fv(DEFAULTS[k])) for (k, _, _, _, _, fv, _), (sl, _) in
+                                     zip(specs, self.sliders.values())])
+        bt.addWidget(self.btn_try)
+        bt.addWidget(brs)
+        bt.addStretch(1)
+        f1.addRow(bt)
+        m = QLabel("시험 듣기와 만드는 영상은 같은 설정으로 만듭니다. 코인명 첫 언급만 1.5반음 낮게 읽습니다. "
+                   "나미 음성은 처음 쓸 때 모델(약 145MB)을 한 번 받습니다.")
         m.setObjectName("muted")
         m.setWordWrap(True)
-        f2.addRow(m)
+        f1.addRow(m)
+        lay.addWidget(g1)
+
+        g2 = QGroupBox("설명 문구")
+        f2 = QFormLayout(g2)
+        self.ref = QLineEdit(self.s.get("binance_referral_url", ""))
+        self.ref.setPlaceholderText("비우면 설명 맨 위 레퍼럴 줄을 넣지 않음")
+        f2.addRow("바이낸스 수수료 20% 할인 가입 링크", self.ref)
         lay.addWidget(g2)
 
         g3 = QGroupBox("영상")
@@ -489,6 +510,33 @@ class Main(QMainWindow):
         h.addWidget(st, 1)
         form.addRow(h)
 
+    def try_voice(self):
+        """지금 설정(엔진·빠르기·높낮이·볼륨·쉼)으로 시험 문장을 만들어 들려준다. 영상과 같은 함수를 쓴다."""
+        self.save_from_ui()
+        s = dict(self.s)
+        self.btn_try.setEnabled(False)
+
+        def job(log):
+            import tempfile
+            d = tempfile.mkdtemp(prefix="coinshorts_try_")
+            parts = [{"scene": "hook", "text": t} for t in tts.SAMPLE]
+            tts.synth(parts, d, s.get("tts_engine", "nami"), s.get("voice"), s.get("rate", "+0%"), log,
+                      pitch=float(s.get("pitch_st", 0)), coin_name="비트코인")
+            out = os.path.join(DATA_DIR, "시험듣기.wav")
+            tts.join_audio(parts, out, gap=float(s.get("pause_sec", 0.28)), volume=float(s.get("volume_pct", 100)) / 100)
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+            return out
+
+        def done(p):
+            self.btn_try.setEnabled(True)
+            self.log(f"시험 듣기: {p}")
+            if os.name == "nt":
+                import winsound
+                winsound.PlaySound(p, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        wk = self.run_bg(job, done)
+        wk.fail.connect(lambda e: self.btn_try.setEnabled(True))
+
     def pick_file(self, edit, flt):
         p, _ = QFileDialog.getOpenFileName(self, "파일 고르기", "", flt)
         if p:
@@ -506,9 +554,8 @@ class Main(QMainWindow):
         s = self.s
         if hasattr(self, "eng"):
             s.update({"tts_engine": self.eng.currentData(), "voice": self.voice.currentData(),
-                      "rate": self.rate.currentData(), "ai_provider": self.ai.currentData(),
-                      "claude_key": self.ckey.text().strip(), "claude_model": self.cmodel.text().strip(),
-                      "gemini_key": self.gkey.text().strip(), "gemini_model": self.gmodel.text().strip(),
+                      **{k: fn(sl.value()) for k, (sl, fn) in self.sliders.items()},
+                      "binance_referral_url": self.ref.text().strip(),
                       "bgm": self.bgm.text().strip(), "bgm_vol": self.bgmv.value(), "out_dir": self.outdir.text().strip(),
                       "symbols": self.syms.text().strip(), "schedule_on": self.sch.isChecked(),
                       "schedule_times": self.times.text().strip(), "upload_mode": self.mode.currentData()})

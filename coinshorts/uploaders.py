@@ -46,7 +46,7 @@ def youtube_upload(meta: dict, privacy="private", log=print) -> str:
     creds = youtube_login(log)
     yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
     title = meta["title"]
-    if "#shorts" not in title.lower() and len(title) <= 91:
+    if "#shorts" not in title.lower() and len(title) + 8 <= 40:  # 제목 40자 규칙을 넘지 않을 때만
         title += " #shorts"
     body = {
         "snippet": {"title": title[:100], "description": meta["description"][:4900],
@@ -212,6 +212,14 @@ def upload_all(meta: dict, s: dict, log=print, only=None) -> dict:
     """설정에서 켠 곳에만 올린다. 결과 주소를 돌려준다."""
     from . import connect
     from .config import save_settings
+    from . import coinchart
+    from .market import base_of
+    try:  # 현재가 확인 없이 올리지 않는다. 1% 이상 어긋나면 새로 만들라고 알림
+        pc = coinchart.check_price(meta["symbol"], base_of(meta["symbol"]), float(meta["price"]))
+        log(f"올리기 전 현재가 확인: {pc['source']} {pc['live_price']:g} (차이 {pc['diff_pct']:+.2f}%)")
+    except Exception as e:  # noqa: BLE001
+        log(f"올리지 않았습니다: {e}")
+        return {"현재가 확인": f"실패: {e}"}
     for m in connect.refresh_tokens(s):  # 60일 토큰은 쓸 때마다 연장해 끊기지 않게
         log(m)
     save_settings(s)

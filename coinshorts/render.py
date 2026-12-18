@@ -377,7 +377,7 @@ def scene_levels(cx: Ctx, t: float):
     w = L.width
     d.text((6, 10), "핵심 지지·저항", font=F(50, "x"), fill=C["text"])
     d.text((w, 40), "노란 막대 = 최대 매물대", font=F(28, "s"), fill=C["sub"], anchor="rm")
-    R, S = a["levels"]["resist"], a["levels"]["support"]
+    R, S = a["levels"]["resist"][:2], a["levels"]["support"][:2]  # 1·2차만
     lv = [z["price"] for z in R + S] + [a["price"]]
     box_h = 750
     card(d, (0, 110, w, 110 + box_h), 32, fill=(20, 20, 26))
@@ -554,6 +554,53 @@ def base_frame(a) -> Image.Image:
     return im
 
 
+# ---------- 첫 화면 썸네일: 주황 코인명만 (웹판 thumbnail_overlay 와 같은 수치) ----------
+THUMB_HOLD, THUMB_FADE = 4.5, 0.35  # 4.5초 그대로 보이고 0.35초 동안 사라짐
+THUMB_EN = {"BTC": "BITCOIN", "ETH": "ETHEREUM", "SOL": "SOLANA", "XRP": "RIPPLE", "SUI": "SUI"}
+
+
+def _serif(size: int) -> ImageFont.FreeTypeFont:
+    """굵은 명조체: Noto Serif KR(굵기 900) → 바탕 → 기본 글꼴."""
+    win = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    for name in ("NotoSerifKR-VF.ttf", "NotoSerifKR-Black.otf", "NotoSerifKR-Bold.otf", "batang.ttc"):
+        p = os.path.join(win, name)
+        if not os.path.exists(p):
+            continue
+        f = ImageFont.truetype(p, size)
+        try:
+            f.set_variation_by_axes([900])
+        except Exception:  # noqa: BLE001 — 가변 글꼴이 아니면 그대로
+            pass
+        return f
+    return F(size, "x")
+
+
+def thumbnail_overlay(a) -> Image.Image:
+    """배경·가격·배지 없이 주황 코인명(한글+영문), 흰 테두리, 재생 단추 바로 아래 정중앙(y=1110)."""
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    ko, en = a["name"], f"{a['base']} {THUMB_EN.get(a['base'], '')}".strip()
+    if en == a["base"]:
+        en = a["base"]
+    k, e = 104, 55
+    while True:
+        fk, fe = _serif(k), _serif(e)
+        if max(d.textlength(ko, font=fk), d.textlength(en, font=fe)) <= 900 or k <= 60:
+            break
+        k, e = k - 8, e - 4
+    d.text((W // 2, 1110), ko, font=fk, fill=(240, 120, 10), anchor="mm", stroke_width=6, stroke_fill=(255, 255, 255))
+    kb = d.textbbox((W // 2, 1110), ko, font=fk, anchor="mm", stroke_width=6)
+    d.text((W // 2, kb[3] + 20), en, font=fe, fill=(243, 153, 71), anchor="mt", stroke_width=4,
+           stroke_fill=(255, 255, 255))
+    return im
+
+
+def thumb_alpha(t: float) -> float:
+    if t < THUMB_HOLD:
+        return 1.0
+    return max(0.0, 1 - (t - THUMB_HOLD) / THUMB_FADE)
+
+
 # ---------- 자막 ----------
 NUM_TOKEN = re.compile(r"\d(,\d{3})+|\d%|\d달러|^[+-]\d")
 
@@ -720,6 +767,7 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
     kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, **kw)
     _SUB_CACHE.clear()  # 이전 영상 자막이 쌓이지 않게
+    thumb = thumbnail_overlay(a)
     cache = {}
     # 장면이 멈춘 뒤에는 같은 그림이 이어진다 → (장면, 자막) 이 바뀔 때만 합성하고
     # 그 사이에는 진행 막대 픽셀만 바이트 배열에 직접 칠한다 (프레임당 합성·복사·변환 없음)
@@ -741,7 +789,8 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
             _, ss, se = subs[si] if subs else (None, 0, -1)
             sub_on = ss - 0.05 <= t <= se + 0.25
             bar_x = int(X0 + (X1 - X0) * (t / total))
-            if (gi,) in cache and lt >= TR:
+            ta = thumb_alpha(t)
+            if (gi,) in cache and lt >= TR and ta <= 0:
                 key = (gi, si, sub_on)
                 if key != steady_key:
                     frame = base.copy()
@@ -793,6 +842,13 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
             # 진행 막대
             d = ImageDraw.Draw(frame)
             d.rectangle((X0, 1250, bar_x, 1256), fill=C["blue"])
+            if ta > 0:  # 첫 화면 썸네일(주황 코인명)
+                if ta >= 1:
+                    frame.paste(thumb, (0, 0), thumb)
+                else:
+                    th = thumb.copy()
+                    th.putalpha(th.getchannel("A").point(lambda v, k=ta: int(v * k)))
+                    frame.paste(th, (0, 0), th)
             proc.stdin.write(frame.tobytes())
             if progress and fi % 15 == 0:
                 progress(fi / nframes)
@@ -807,10 +863,13 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
     return out_mp4
 
 
-def still(a, data, parts, scene_group: str, t=5.0) -> Image.Image:
+def still(a, data, parts, scene_group: str, t=5.0, with_thumb=False) -> Image.Image:
     """한 장면 미리보기 그림(시험·썸네일용)."""
     cx = Ctx(a, data)
     fr = base_frame(a)
     L, _ = SCENE_FN[scene_group](cx, t)
     fr.paste(L, (X0, TOP), L)
+    if with_thumb:
+        th = thumbnail_overlay(a)
+        fr.paste(th, (0, 0), th)
     return fr

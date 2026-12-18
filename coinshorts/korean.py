@@ -22,6 +22,7 @@ LETTER = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
 ABBR = {
     "RSI": "알에스아이", "CCI": "씨씨아이", "MACD": "맥디", "VPVR": "브이피브이알", "VWAP": "브이웹",
     "OI": "오아이", "ETF": "이티에프", "FOMC": "에프오엠씨", "USDT": "테더", "AI": "에이아이",
+    "EMA": "이엠에이", "ADX": "에이디엑스",
 }
 
 DIG = "영일이삼사오육칠팔구"
@@ -136,6 +137,8 @@ def _counter(numstr: str, unit: str) -> str:
         n = int(numstr.replace(",", ""))
     except ValueError:
         return num_ko(numstr) + " " + unit
+    if unit == "시간" and n == 24:  # 사용자 결정(2026-12-18): 24시간은 '이십사 시간'. 시간봉·개수는 고유어 그대로
+        return "이십사 시간"
     if unit in ("시간", "개", "번") and n in NATIVE:
         return NATIVE[n] + " " + unit
     if unit == "번째" and n in NATIVE:
@@ -147,6 +150,10 @@ def to_speech(text: str) -> str:
     """자막 문장 → TTS 가 정확히 읽을 문장 (숫자·영문 약어를 한글로)."""
     t = text
     t = t.replace("$", "")
+    t = re.sub(r"다음 ?FOMC", "다음, FOMC", t)  # '다음, 에프오엠씨' 로 쉬어 읽기
+    # '3에서 5개 구간' / '3~5개 구간' → '삼에서 다섯 구간'
+    t = re.sub(r"(\d+)\s*(?:~|–|-|에서)\s*(\d+)\s*개 구간",
+               lambda m: f"{num_ko(m.group(1))}에서 {NATIVE.get(int(m.group(2)), num_ko(m.group(2)))} 구간", t)
     t = re.sub(r"(\d)\s*[~–-]\s*(\d)", r"\1에서 \2", t)  # 범위 47,000~48,000
     for k in sorted(ABBR, key=len, reverse=True):
         t = re.sub(rf"(?<![A-Za-z]){k}(?![A-Za-z])", ABBR[k], t)
@@ -171,6 +178,7 @@ def to_speech(text: str) -> str:
     t = _NUM.sub(rep, t)
     # 남은 대문자 영문(티커 등)은 알파벳 이름으로
     t = re.sub(r"\b[A-Z]{2,6}\b", lambda m: spell_letters(m.group(0)), t)
+    t = re.sub(r"스물 ?네 시간", "이십사 시간", t)  # 글자로 적힌 것도 통일
     t = re.sub(r"\s+", " ", t).strip()
     return t
 
