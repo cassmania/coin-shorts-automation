@@ -555,7 +555,7 @@ def base_frame(a) -> Image.Image:
 
 
 # ---------- 첫 화면 썸네일: 주황 코인명만 (웹판 thumbnail_overlay 와 같은 수치) ----------
-THUMB_HOLD, THUMB_FADE = 4.5, 0.35  # 4.5초 그대로 보이고 0.35초 동안 사라짐
+THUMB_HOLD, THUMB_FADE = 2.0, 0.35  # 웹판과 같게: 2초 그대로 보이고 0.35초 동안 사라짐
 THUMB_EN = {"BTC": "BITCOIN", "ETH": "ETHEREUM", "SOL": "SOLANA", "XRP": "RIPPLE", "SUI": "SUI"}
 
 
