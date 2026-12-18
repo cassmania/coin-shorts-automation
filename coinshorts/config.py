@@ -28,6 +28,7 @@ DEFAULTS = {
     "upload_mode": "confirm",        # confirm(올리기 전 확인) / auto(자동으로 올리기)
     "yt_on": False, "yt_privacy": "private",
     "ig_on": False, "ig_user_id": "", "ig_token": "", "ig_api_version": "v23.0",
+    "th_on": False, "th_user_id": "", "th_token": "",
     "x_on": False, "x_api_key": "", "x_api_secret": "", "x_access_token": "", "x_access_secret": "",
     "schedule_on": False, "schedule_times": "09:00, 21:00",
     "keep_work": False,

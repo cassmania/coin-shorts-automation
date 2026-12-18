@@ -80,17 +80,28 @@ def klines(symbol: str, tf: str, limit: int = 320) -> dict:
 
 
 def futures_info(symbol: str) -> Optional[dict]:
-    """펀딩비·미결제약정(OI)·롱숏 비율. 선물이 없으면 None."""
+    """펀딩비·미결제약정(OI)·롱숏 비율. 선물이 없으면 None. 세 요청은 동시에 보낸다."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def safe(url, params):
+        try:
+            return _get(url, params)
+        except Exception:  # noqa: BLE001
+            return None
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        fp = ex.submit(safe, f"{FUT_HOST}/fapi/v1/premiumIndex", {"symbol": symbol})
+        fh = ex.submit(safe, f"{FUT_HOST}/futures/data/openInterestHist", {"symbol": symbol, "period": "1h", "limit": 25})
+        fl = ex.submit(safe, f"{FUT_HOST}/futures/data/globalLongShortAccountRatio",
+                       {"symbol": symbol, "period": "1h", "limit": 1})
+        p, hist, ls = fp.result(), fh.result(), fl.result()
     out = {}
     try:
-        p = _get(f"{FUT_HOST}/fapi/v1/premiumIndex", {"symbol": symbol})
         out["funding"] = float(p["lastFundingRate"]) * 100  # %
         out["mark"] = float(p["markPrice"])
     except Exception:  # noqa: BLE001
         pass
     try:
-        hist = _get(f"{FUT_HOST}/futures/data/openInterestHist",
-                    {"symbol": symbol, "period": "1h", "limit": 25})
         if len(hist) >= 2:
             now = float(hist[-1]["sumOpenInterestValue"])
             ago = float(hist[0]["sumOpenInterestValue"])
@@ -99,8 +110,6 @@ def futures_info(symbol: str) -> Optional[dict]:
     except Exception:  # noqa: BLE001
         pass
     try:
-        ls = _get(f"{FUT_HOST}/futures/data/globalLongShortAccountRatio",
-                  {"symbol": symbol, "period": "1h", "limit": 1})
         if ls:
             out["long_pct"] = float(ls[-1]["longAccount"]) * 100
     except Exception:  # noqa: BLE001
@@ -117,11 +126,16 @@ def futures_info(symbol: str) -> Optional[dict]:
 
 
 def fetch_all(symbol: str, tfs=("1h", "4h", "1d")) -> dict:
+    """시간봉들과 선물 정보를 동시에 받는다(차례로 받을 때보다 약 4배 빠름)."""
+    from concurrent.futures import ThreadPoolExecutor
     data = {"symbol": symbol, "fetched_at": int(time.time() * 1000), "tf": {}, "sample": False}
-    for tf in tfs:
-        data["tf"][tf] = klines(symbol, tf)
+    with ThreadPoolExecutor(max_workers=len(tfs) + 1) as ex:
+        fut = ex.submit(futures_info, symbol)
+        jobs = {tf: ex.submit(klines, symbol, tf) for tf in tfs}
+        for tf in tfs:
+            data["tf"][tf] = jobs[tf].result()
+        data["futures"] = fut.result()
     data["source"] = data["tf"][tfs[0]]["source"]
-    data["futures"] = futures_info(symbol)
     return data
 
 

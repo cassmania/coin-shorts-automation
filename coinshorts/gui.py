@@ -5,16 +5,17 @@ import datetime as dt
 import os
 import subprocess
 import sys
+import time
 import traceback
 
-from PyQt5.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QPixmap
+from PyQt5.QtCore import QObject, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices, QFont, QPixmap
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                              QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
-from . import pipeline, tts, uploaders
+from . import connect, pipeline, tts, uploaders
 from .config import DATA_DIR, load_settings, save_settings
 
 QSS = """
@@ -222,7 +223,8 @@ class Main(QMainWindow):
         if not self.current:
             return
         self.save_from_ui()
-        targets = [n for n, k in (("유튜브", "yt_on"), ("인스타그램", "ig_on"), ("X", "x_on")) if self.s.get(k)]
+        targets = [n for n, k in (("유튜브", "yt_on"), ("인스타그램", "ig_on"), ("쓰레드", "th_on"), ("X", "x_on"))
+                   if self.s.get(k)]
         if not targets:
             QMessageBox.information(self, "올릴 곳이 없어요", "'업로드 연결' 탭에서 올릴 곳을 켜 주세요.")
             return
@@ -366,6 +368,10 @@ class Main(QMainWindow):
         outer.setWidgetResizable(True)
         w = QWidget()
         lay = QVBoxLayout(w)
+        top = QLabel("순서: ① '발급 페이지 열기'에서 토큰·키를 받는다 → ② 붙여넣는다 → ③ '연결 확인'을 누른다.\n"
+                     "연결 확인이 사용자 ID 를 찾아 채우고, 올리기를 켜고, 저장까지 합니다. 자세한 건 '설명서' 폴더.")
+        top.setWordWrap(True)
+        lay.addWidget(top)
         g1 = QGroupBox("유튜브 쇼츠")
         f1 = QFormLayout(g1)
         self.yt_on = QCheckBox("유튜브에 올리기")
@@ -376,29 +382,54 @@ class Main(QMainWindow):
         self.ytp.setCurrentIndex(max(0, self.ytp.findData(self.s.get("yt_privacy"))))
         bsec = QPushButton("client_secret.json 넣기")
         bsec.clicked.connect(self.load_yt_secret)
-        blog = QPushButton("유튜브 로그인 확인")
-        blog.clicked.connect(lambda: self.run_bg(lambda log: uploaders.youtube_login(log) and "로그인 완료",
-                                                 lambda r: self.log(str(r))))
-        h = QHBoxLayout()
-        h.addWidget(bsec)
-        h.addWidget(blog)
         f1.addRow(self.yt_on)
         f1.addRow("공개 범위", self.ytp)
-        f1.addRow(h)
+        f1.addRow(bsec)
+        self.conn_row(f1, "yt", lambda log: connect.youtube(log), lambda r: self.yt_on.setChecked(True))
         lay.addWidget(g1)
-        g2 = QGroupBox("인스타그램 릴스 (프로페셔널 계정 + 페이스북 페이지 필요)")
+
+        g2 = QGroupBox("인스타그램 릴스 (프로페셔널 계정)")
         f2 = QFormLayout(g2)
         self.ig_on = QCheckBox("인스타그램에 올리기")
         self.ig_on.setChecked(bool(self.s.get("ig_on")))
-        self.igid = QLineEdit(self.s.get("ig_user_id", ""))
         self.igtok = QLineEdit(self.s.get("ig_token", ""))
         self.igtok.setEchoMode(QLineEdit.Password)
+        self.igtok.setPlaceholderText("IG… 또는 EAA… 로 시작하는 토큰")
+        self.igid = QLineEdit(self.s.get("ig_user_id", ""))
+        self.igid.setPlaceholderText("연결 확인을 누르면 자동으로 채워짐")
         self.igver = QLineEdit(self.s.get("ig_api_version", "v23.0"))
         f2.addRow(self.ig_on)
-        f2.addRow("인스타 사용자 ID", self.igid)
         f2.addRow("액세스 토큰", self.igtok)
+        f2.addRow("인스타 사용자 ID", self.igid)
         f2.addRow("API 버전", self.igver)
+
+        def ig_ok(r):
+            self.igid.setText(r["id"])
+            self.ig_on.setChecked(True)
+            self.s["ig_refreshed"] = time.time()
+        self.conn_row(f2, "ig", lambda log: connect.instagram(self.s["ig_token"], self.s["ig_api_version"]), ig_ok)
         lay.addWidget(g2)
+
+        g4 = QGroupBox("쓰레드 (인스타 릴스 영상을 그대로 올림, 인스타를 안 쓰면 유튜브 링크를 올림)")
+        f4 = QFormLayout(g4)
+        self.th_on = QCheckBox("쓰레드에 올리기")
+        self.th_on.setChecked(bool(self.s.get("th_on")))
+        self.thtok = QLineEdit(self.s.get("th_token", ""))
+        self.thtok.setEchoMode(QLineEdit.Password)
+        self.thtok.setPlaceholderText("TH… 로 시작하는 토큰")
+        self.thid = QLineEdit(self.s.get("th_user_id", ""))
+        self.thid.setPlaceholderText("연결 확인을 누르면 자동으로 채워짐")
+        f4.addRow(self.th_on)
+        f4.addRow("액세스 토큰", self.thtok)
+        f4.addRow("쓰레드 사용자 ID", self.thid)
+
+        def th_ok(r):
+            self.thid.setText(r["id"])
+            self.th_on.setChecked(True)
+            self.s["th_refreshed"] = time.time()
+        self.conn_row(f4, "th", lambda log: connect.threads(self.s["th_token"]), th_ok)
+        lay.addWidget(g4)
+
         g3 = QGroupBox("X (트위터)")
         f3 = QFormLayout(g3)
         self.x_on = QCheckBox("X 에 올리기")
@@ -411,9 +442,10 @@ class Main(QMainWindow):
             e.setEchoMode(QLineEdit.Password)
             self.xk[k] = e
             f3.addRow(t, e)
+        self.conn_row(f3, "x", lambda log: connect.x(self.s), lambda r: self.x_on.setChecked(True))
         lay.addWidget(g3)
         m = QLabel("키는 이 컴퓨터의 data/settings.json 에만 저장됩니다. 다른 사람에게 보내지 마세요. "
-                   "키 받는 법은 '설명서' 폴더의 문서를 보세요.")
+                   "인스타(IG…)·쓰레드 토큰은 올릴 때마다 60일씩 자동으로 연장됩니다.")
         m.setObjectName("muted")
         m.setWordWrap(True)
         lay.addWidget(m)
@@ -424,6 +456,38 @@ class Main(QMainWindow):
         lay.addStretch(1)
         outer.setWidget(w)
         return outer
+
+    def conn_row(self, form, kind, check, on_ok):
+        """'발급 페이지 열기' · '연결 확인' 단추와 연결 상태 글씨 한 줄."""
+        page = {"yt": "youtube", "ig": "instagram", "th": "threads", "x": "x"}[kind]
+        name = self.s.get(kind + "_name")
+        st = QLabel(f"✓ {name} 연결됨" if name else "아직 연결 안 됨")
+        st.setObjectName("muted")
+        bo = QPushButton("발급 페이지 열기")
+        bo.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(connect.PAGES[page])))
+        bc = QPushButton("연결 확인")
+
+        def ok(r):
+            on_ok(r)
+            nm = f"@{r['name']}" if r.get("name") and kind != "yt" else (r.get("name") or "")
+            self.s[kind + "_name"] = nm
+            st.setText(f"✓ {nm} 연결됨")
+            self.save_from_ui()
+            self.log(f"{page} 연결됨 {nm}")
+            bc.setEnabled(True)
+
+        def go():
+            self.save_from_ui()
+            bc.setEnabled(False)
+            st.setText("확인하는 중…")
+            wk = self.run_bg(check, ok)
+            wk.fail.connect(lambda e: (st.setText("연결 실패 — 진행 기록을 보세요"), bc.setEnabled(True)))
+        bc.clicked.connect(go)
+        h = QHBoxLayout()
+        h.addWidget(bo)
+        h.addWidget(bc)
+        h.addWidget(st, 1)
+        form.addRow(h)
 
     def pick_file(self, edit, flt):
         p, _ = QFileDialog.getOpenFileName(self, "파일 고르기", "", flt)
@@ -449,14 +513,44 @@ class Main(QMainWindow):
                       "symbols": self.syms.text().strip(), "schedule_on": self.sch.isChecked(),
                       "schedule_times": self.times.text().strip(), "upload_mode": self.mode.currentData()})
         if hasattr(self, "yt_on"):
+            for k in ("ig", "th"):  # 새 토큰을 넣으면 연장 시각을 지금부터 다시 센다
+                e = self.igtok if k == "ig" else self.thtok
+                if e.text().strip() != s.get(k + "_token", ""):
+                    s[k + "_refreshed"] = time.time()
+                    s[k + "_name"] = ""
             s.update({"yt_on": self.yt_on.isChecked(), "yt_privacy": self.ytp.currentData(),
                       "ig_on": self.ig_on.isChecked(), "ig_user_id": self.igid.text().strip(),
                       "ig_token": self.igtok.text().strip(), "ig_api_version": self.igver.text().strip() or "v23.0",
+                      "th_on": self.th_on.isChecked(), "th_user_id": self.thid.text().strip(),
+                      "th_token": self.thtok.text().strip(),
                       "x_on": self.x_on.isChecked(), **{k: e.text().strip() for k, e in self.xk.items()}})
         save_settings(s)
 
 
+def _qt_plugins_ascii_path():
+    """Qt5 는 플러그인 경로에 한글이 있으면 창을 못 띄우고 말없이 꺼진다(예: 'D:\\내 자료\\CoinShorts').
+    그럴 때만 플러그인 폴더를 영문 경로(%LOCALAPPDATA%\\CoinShorts)로 한 번 복사해 쓴다."""
+    import shutil
+
+    import PyQt5
+    # QLibraryInfo 는 한글을 '?' 로 바꿔 돌려주므로 파이썬 쪽 경로로 판단한다
+    src = os.path.join(os.path.dirname(PyQt5.__file__), "Qt5", "plugins")
+    if src.isascii() or os.environ.get("QT_PLUGIN_PATH") or not os.path.isdir(src):
+        return
+    root = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or ""
+    dst = os.path.join(root, "CoinShorts", "qtplugins")
+    if not dst.isascii():
+        dst = os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "CoinShorts", "qtplugins")
+    try:
+        if not os.path.isdir(os.path.join(dst, "platforms")):
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        os.environ["QT_PLUGIN_PATH"] = dst
+    except OSError:
+        pass
+
+
 def main():
+    _qt_plugins_ascii_path()
     if hasattr(Qt, "AA_EnableHighDpiScaling"):
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     app = QApplication(sys.argv)

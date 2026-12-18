@@ -135,22 +135,35 @@ def synth(parts: list[dict], workdir: str, engine="edge", voice="ko-KR-SunHiNeur
         engine = "silent"
     engines = {"edge": edge_sentence, "sapi": sapi_sentence, "silent": silent_sentence, **_extra_engines}
     fn = engines[engine]
-    for i, p in enumerate(parts):
+
+    def one(i, p, fn):
         sp = to_speech(p["text"])
         wav = os.path.join(workdir, f"s{i:02d}.wav")
         log(f"음성 {i + 1}/{len(parts)}: {sp}")
         p["speech"] = sp
-        try:
-            p["words"] = fn(sp, voice, rate, wav)
-        except Exception as e:  # noqa: BLE001
-            # 인터넷 음성이 안 되면 윈도우 기본 음성으로 바꿔 계속한다(첫 문장에서만)
-            if engine != "edge" or i != 0:
-                raise
-            log(f"인터넷 음성을 쓸 수 없어 윈도우 기본 음성으로 바꿉니다: {e}")
-            engine, fn = "sapi", sapi_sentence
-            p["words"] = fn(sp, voice, rate, wav)
+        p["words"] = fn(sp, voice, rate, wav)
         p["wav"] = wav
         p["dur"] = wav_dur(wav)
+
+    # 첫 문장은 혼자 만들어 엔진이 되는지 본다
+    try:
+        one(0, parts[0], fn)
+    except Exception as e:  # noqa: BLE001
+        # 인터넷 음성이 안 되면 윈도우 기본 음성으로 바꿔 계속한다(첫 문장에서만)
+        if engine != "edge":
+            raise
+        log(f"인터넷 음성을 쓸 수 없어 윈도우 기본 음성으로 바꿉니다: {e}")
+        engine, fn = "sapi", sapi_sentence
+        one(0, parts[0], fn)
+    rest = list(enumerate(parts))[1:]
+    if engine == "sapi":  # 윈도우 음성(COM)은 한 줄로만
+        for i, p in rest:
+            one(i, p, fn)
+    else:  # 인터넷 음성은 문장들을 동시에 요청(4개씩)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for f in [ex.submit(one, i, p, fn) for i, p in rest]:
+                f.result()
     return parts
 
 

@@ -719,7 +719,13 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
             "-ar", "48000", "-movflags", "+faststart", "-shortest", out_mp4]
     kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, **kw)
+    _SUB_CACHE.clear()  # 이전 영상 자막이 쌓이지 않게
     cache = {}
+    # 장면이 멈춘 뒤에는 같은 그림이 이어진다 → (장면, 자막) 이 바뀔 때만 합성하고
+    # 그 사이에는 진행 막대 픽셀만 바이트 배열에 직접 칠한다 (프레임당 합성·복사·변환 없음)
+    steady_key, buf = None, None
+    bar_rgb = bytes(C["blue"][:3])
+    bar_rows = range(1250, 1257)  # ImageDraw.rectangle 은 끝 줄을 포함
     gi = 0
     si = 0
     TR = 0.32
@@ -730,6 +736,29 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
                 gi += 1
             g, gs, ge = groups[gi]
             lt = t - gs
+            while si < len(subs) and t > subs[si][2] and si + 1 < len(subs) and t >= subs[si + 1][1]:
+                si += 1
+            _, ss, se = subs[si] if subs else (None, 0, -1)
+            sub_on = ss - 0.05 <= t <= se + 0.25
+            bar_x = int(X0 + (X1 - X0) * (t / total))
+            if (gi,) in cache and lt >= TR:
+                key = (gi, si, sub_on)
+                if key != steady_key:
+                    frame = base.copy()
+                    L = cache[(gi,)]
+                    frame.paste(L, (X0, TOP), L)
+                    if sub_on:
+                        im = subtitle_img(subs[si][0])
+                        frame.paste(im, (0, int(SUB_Y - im.height / 2)), im)
+                    buf, steady_key = bytearray(frame.tobytes()), key
+                for y in bar_rows:
+                    o = (y * W + X0) * 3
+                    buf[o:o + (bar_x - X0 + 1) * 3] = bar_rgb * (bar_x - X0 + 1)
+                proc.stdin.write(buf)
+                if progress and fi % 15 == 0:
+                    progress(fi / nframes)
+                continue
+            steady_key = None
             frame = base.copy()
             # 장면 그림
             key = (gi,)
@@ -758,16 +787,12 @@ def render_video(a, data, parts, audio_wav, total, out_mp4, bgm=None, bgm_vol=0.
             else:
                 frame.paste(L, (X0, TOP), L)
             # 자막
-            while si < len(subs) and t > subs[si][2] and si + 1 < len(subs) and t >= subs[si + 1][1]:
-                si += 1
-            for j in (si,):
-                lines, s, e = subs[j]
-                if s - 0.05 <= t <= e + 0.25:
-                    im = subtitle_img(lines)
-                    frame.paste(im, (0, int(SUB_Y - im.height / 2)), im)
+            if sub_on:
+                im = subtitle_img(subs[si][0])
+                frame.paste(im, (0, int(SUB_Y - im.height / 2)), im)
             # 진행 막대
             d = ImageDraw.Draw(frame)
-            d.rectangle((X0, 1250, X0 + (X1 - X0) * (t / total), 1256), fill=C["blue"])
+            d.rectangle((X0, 1250, bar_x, 1256), fill=C["blue"])
             proc.stdin.write(frame.tobytes())
             if progress and fi % 15 == 0:
                 progress(fi / nframes)
