@@ -46,7 +46,7 @@ def youtube_upload(meta: dict, privacy="private", log=print) -> str:
     creds = youtube_login(log)
     yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
     title = meta["title"]
-    if "#shorts" not in title.lower() and len(title) <= 91:
+    if "#shorts" not in title.lower() and len(title) + 8 <= 40:  # 제목 40자 규칙을 넘지 않을 때만
         title += " #shorts"
     body = {
         "snippet": {"title": title[:100], "description": meta["description"][:4900],
@@ -68,8 +68,14 @@ def youtube_upload(meta: dict, privacy="private", log=print) -> str:
 
 
 # ---------- 인스타그램 릴스 (페이스북 로그인 방식 그래프 API) ----------
-def instagram_upload(meta: dict, user_id: str, token: str, ver="v23.0", log=print) -> str:
-    g = f"https://graph.facebook.com/{ver}"
+def ig_graph(token: str, ver: str) -> str:
+    """인스타 로그인 방식 토큰(IG…)은 graph.instagram.com, 페이스북 로그인 방식(EAA…)은 graph.facebook.com."""
+    host = "graph.instagram.com" if token.startswith("IG") else "graph.facebook.com"
+    return f"https://{host}/{ver}"
+
+
+def instagram_upload(meta: dict, user_id: str, token: str, ver="v23.0", log=print, out: dict | None = None) -> str:
+    g = ig_graph(token, ver)
     cap = meta["description"]
     cap = cap[:2150]
     r = requests.post(f"{g}/{user_id}/media", timeout=60, data={
@@ -98,11 +104,58 @@ def instagram_upload(meta: dict, user_id: str, token: str, ver="v23.0", log=prin
     _ok(r, "인스타 게시")
     mid = r.json()["id"]
     try:
-        link = requests.get(f"{g}/{mid}", params={"fields": "permalink", "access_token": token}, timeout=30).json().get("permalink")
+        info = requests.get(f"{g}/{mid}", params={"fields": "permalink,media_url", "access_token": token}, timeout=30).json()
+        link = info.get("permalink")
+        if out is not None and info.get("media_url"):
+            out["ig_media_url"] = info["media_url"]  # 쓰레드가 같은 영상을 가져갈 공개 주소
     except Exception:  # noqa: BLE001
         link = None
     log(f"인스타그램 완료: {link or mid}")
     return link or mid
+
+
+# ---------- 쓰레드 ----------
+TH_GRAPH = "https://graph.threads.net/v1.0"
+
+
+def threads_upload(meta: dict, user_id: str, token: str, video_url: str | None = None, link: str | None = None,
+                   log=print) -> str:
+    """쓰레드 API 는 영상 파일을 직접 받지 않고 공개 주소(video_url)만 받는다.
+    그래서 방금 올린 인스타 릴스 영상 주소를 넘겨 같은 영상을 올리고, 없으면 유튜브 링크를 글로 올린다."""
+    text = (meta.get("x_text") or meta["title"])
+    if video_url:
+        data = {"media_type": "VIDEO", "video_url": video_url, "text": text[:500]}
+    elif link:
+        data = {"media_type": "TEXT", "text": f"{text[:500 - len(link) - 1]}\n{link}"}
+    else:
+        raise RuntimeError("쓰레드는 영상 파일을 직접 받지 않습니다. 인스타그램을 함께 켜거나(같은 영상을 올림) "
+                           "유튜브를 '일부 공개/공개'로 켜 주세요(링크를 올림).")
+    r = requests.post(f"{TH_GRAPH}/{user_id}/threads", data={**data, "access_token": token}, timeout=60)
+    _ok(r, "쓰레드 컨테이너 만들기")
+    cid = r.json()["id"]
+    if video_url:
+        log("쓰레드가 영상을 처리하는 중…")
+        for _ in range(60):
+            time.sleep(5)
+            st = requests.get(f"{TH_GRAPH}/{cid}", params={"fields": "status,error_message", "access_token": token},
+                              timeout=30).json()
+            if st.get("status") == "FINISHED":
+                break
+            if st.get("status") in ("ERROR", "EXPIRED"):
+                raise RuntimeError(f"쓰레드 처리 실패: {st.get('error_message') or st}")
+        else:
+            raise RuntimeError("쓰레드 처리 시간이 너무 오래 걸립니다. 나중에 다시 시도해 주세요.")
+    r = requests.post(f"{TH_GRAPH}/{user_id}/threads_publish", data={"creation_id": cid, "access_token": token},
+                      timeout=60)
+    _ok(r, "쓰레드 게시")
+    tid = r.json()["id"]
+    try:
+        url = requests.get(f"{TH_GRAPH}/{tid}", params={"fields": "permalink", "access_token": token},
+                           timeout=30).json().get("permalink") or tid
+    except Exception:  # noqa: BLE001
+        url = tid
+    log(f"쓰레드 완료: {url}")
+    return url
 
 
 # ---------- X ----------
@@ -157,8 +210,22 @@ def _ok(r, what):
 
 def upload_all(meta: dict, s: dict, log=print, only=None) -> dict:
     """설정에서 켠 곳에만 올린다. 결과 주소를 돌려준다."""
-    res = {}
-    plan = [("youtube", s.get("yt_on")), ("instagram", s.get("ig_on")), ("x", s.get("x_on"))]
+    from . import connect
+    from .config import save_settings
+    from . import coinchart
+    from .market import base_of
+    try:  # 현재가 확인 없이 올리지 않는다. 1% 이상 어긋나면 새로 만들라고 알림
+        pc = coinchart.check_price(meta["symbol"], base_of(meta["symbol"]), float(meta["price"]))
+        log(f"올리기 전 현재가 확인: {pc['source']} {pc['live_price']:g} (차이 {pc['diff_pct']:+.2f}%)")
+    except Exception as e:  # noqa: BLE001
+        log(f"올리지 않았습니다: {e}")
+        return {"현재가 확인": f"실패: {e}"}
+    for m in connect.refresh_tokens(s):  # 60일 토큰은 쓸 때마다 연장해 끊기지 않게
+        log(m)
+    save_settings(s)
+    res, extra = {}, {}
+    plan = [("youtube", s.get("yt_on")), ("instagram", s.get("ig_on")), ("threads", s.get("th_on")),
+            ("x", s.get("x_on"))]
     for name, on in plan:
         if not on or (only and name not in only):
             continue
@@ -166,7 +233,12 @@ def upload_all(meta: dict, s: dict, log=print, only=None) -> dict:
             if name == "youtube":
                 res[name] = youtube_upload(meta, s.get("yt_privacy", "private"), log)
             elif name == "instagram":
-                res[name] = instagram_upload(meta, s["ig_user_id"], s["ig_token"], s.get("ig_api_version", "v23.0"), log)
+                res[name] = instagram_upload(meta, s["ig_user_id"], s["ig_token"], s.get("ig_api_version", "v23.0"), log,
+                                             out=extra)
+            elif name == "threads":
+                yt = res.get("youtube", "")
+                yt_link = yt if yt.startswith("http") and s.get("yt_privacy") != "private" else None
+                res[name] = threads_upload(meta, s["th_user_id"], s["th_token"], extra.get("ig_media_url"), yt_link, log)
             else:
                 res[name] = x_upload(meta, s, log)
         except Exception as e:  # noqa: BLE001
